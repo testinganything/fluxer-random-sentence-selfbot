@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send one randomly generated sentence to a Fluxer channel.
+"""Send one randomly generated sentence to a Fluxer channel, then delete it.
 
 Zero-dependency, REST-only selfbot sender. Configuration comes from the
 environment so no account, channel, or instance identifier is stored in the
@@ -220,6 +220,49 @@ def _safe_error_code(document: dict) -> str:
     return "UNKNOWN_ERROR"
 
 
+def _delete_message(
+    *,
+    token: str,
+    api_public: str,
+    channel_id: str,
+    message_id: str,
+    sleep=time.sleep,
+) -> int:
+    """Delete a message we just sent; only returns once Fluxer confirms."""
+    url = f"{api_public}/v1/channels/{channel_id}/messages/{message_id}"
+    last_status = 0
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            status, document = _request_json("DELETE", url, token=token)
+        except (urllib.error.URLError, TimeoutError, OSError):
+            if attempt == MAX_ATTEMPTS:
+                raise FluxerError(
+                    "message was sent but deleting it failed (network error)"
+                ) from None
+            sleep(2**attempt)
+            continue
+        last_status = status
+        if 200 <= status < 300:
+            return status
+        if status == 404:
+            # Already gone counts as deleted.
+            return status
+        if status == 429 or status >= 500:
+            if attempt == MAX_ATTEMPTS:
+                break
+            retry_after = document.get("retry_after")
+            delay = retry_after if isinstance(retry_after, (int, float)) else 2**attempt
+            sleep(min(max(float(delay), 0.1), 60.0))
+            continue
+        raise FluxerError(
+            "message was sent but deleting it failed "
+            f"(HTTP {status}, {_safe_error_code(document)})"
+        )
+    raise FluxerError(
+        f"message was sent but deleting it failed after retries (HTTP {last_status})"
+    )
+
+
 def send_sentence(
     *,
     token: str,
@@ -228,6 +271,11 @@ def send_sentence(
     sentence: str,
     sleep=time.sleep,
 ) -> int:
+    """Send the sentence, wait for Fluxer to accept it, then delete it.
+
+    Returns the create-message HTTP status. Raises FluxerError if the send
+    is rejected, or if the message was sent but could not be deleted.
+    """
     if len(sentence) > FREE_TIER_MAX_MESSAGE_LENGTH:
         raise FluxerError("message exceeds the 2,000-character free-tier limit")
     api_public = discover_api_public(origin)
@@ -251,6 +299,21 @@ def send_sentence(
             continue
         last_status = status
         if 200 <= status < 300:
+            message_id = document.get("id")
+            if not isinstance(message_id, str) or not re.fullmatch(
+                r"[0-9]{5,25}", message_id
+            ):
+                raise FluxerError(
+                    "message was accepted but the response had no message ID, "
+                    "so it could not be deleted"
+                )
+            _delete_message(
+                token=token,
+                api_public=api_public,
+                channel_id=channel_id,
+                message_id=message_id,
+                sleep=sleep,
+            )
             return status
         if status == 429 or status >= 500:
             if attempt == MAX_ATTEMPTS:
@@ -305,7 +368,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    print(f"Message sent (HTTP {status}, {len(sentence)} characters).")
+    print(f"Message sent and deleted (HTTP {status}, {len(sentence)} characters).")
     return 0
 
 

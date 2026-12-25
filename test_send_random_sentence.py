@@ -41,7 +41,7 @@ class SendSentenceTests(unittest.TestCase):
                 return FakeResponse(
                     200, {"endpoints": {"api_public": "https://api.example.test"}}
                 )
-            return FakeResponse(200, {"id": "123"})
+            return FakeResponse(200, {"id": "123456789"})
 
         with mock.patch.object(sender.urllib.request, "urlopen", fake_urlopen):
             status = sender.send_sentence(
@@ -53,7 +53,7 @@ class SendSentenceTests(unittest.TestCase):
             )
 
         self.assertEqual(status, 200)
-        self.assertEqual(len(requests), 2)
+        self.assertEqual(len(requests), 3)
         post = requests[1]
         self.assertEqual(
             post.full_url,
@@ -64,6 +64,13 @@ class SendSentenceTests(unittest.TestCase):
         self.assertEqual(payload["content"], "A short test sentence.")
         self.assertEqual(payload["allowed_mentions"], {"parse": [], "replied_user": False})
         self.assertLessEqual(len(payload["nonce"]), 32)
+        delete = requests[2]
+        self.assertEqual(delete.get_method(), "DELETE")
+        self.assertEqual(
+            delete.full_url,
+            "https://api.example.test/v1/channels/123456789/messages/123456789",
+        )
+        self.assertEqual(delete.get_header("Authorization"), "flx_" + "unit-test-token")
 
     def test_rate_limit_retry_reuses_nonce(self):
         nonces = []
@@ -74,6 +81,8 @@ class SendSentenceTests(unittest.TestCase):
                 return FakeResponse(
                     200, {"endpoints": {"api_public": "https://api.example.test"}}
                 )
+            if request.get_method() == "DELETE":
+                return FakeResponse(204, {})
             attempts["post"] += 1
             nonces.append(json.loads(request.data.decode("utf-8"))["nonce"])
             if attempts["post"] == 1:
@@ -84,7 +93,7 @@ class SendSentenceTests(unittest.TestCase):
                     hdrs=None,
                     fp=_Body(json.dumps({"code": "RATE_LIMITED", "retry_after": 0.1})),
                 )
-            return FakeResponse(200, {"id": "123"})
+            return FakeResponse(200, {"id": "123456789"})
 
         with mock.patch.object(sender.urllib.request, "urlopen", fake_urlopen):
             status = sender.send_sentence(
@@ -129,6 +138,59 @@ class SendSentenceTests(unittest.TestCase):
 
         self.assertIn("MISSING_PERMISSIONS", str(caught.exception))
         self.assertNotIn("secret detail", str(caught.exception))
+
+    def test_delete_failure_is_reported_without_echoing_body(self):
+        def fake_urlopen(request, timeout):
+            if request.full_url.endswith("/.well-known/fluxer"):
+                return FakeResponse(
+                    200, {"endpoints": {"api_public": "https://api.example.test"}}
+                )
+            if request.get_method() == "DELETE":
+                raise sender.urllib.error.HTTPError(
+                    request.full_url,
+                    403,
+                    "forbidden",
+                    hdrs=None,
+                    fp=_Body(
+                        json.dumps(
+                            {"code": "MISSING_PERMISSIONS", "message": "secret detail"}
+                        )
+                    ),
+                )
+            return FakeResponse(200, {"id": "123456789"})
+
+        with mock.patch.object(sender.urllib.request, "urlopen", fake_urlopen):
+            with self.assertRaises(sender.FluxerError) as caught:
+                sender.send_sentence(
+                    token="flx_" + "unit-test-token",
+                    channel_id="123456789",
+                    origin="https://example.test",
+                    sentence="A short test sentence.",
+                    sleep=lambda _: None,
+                )
+
+        self.assertIn("sent but deleting it failed", str(caught.exception))
+        self.assertNotIn("secret detail", str(caught.exception))
+
+    def test_missing_message_id_is_an_error(self):
+        def fake_urlopen(request, timeout):
+            if request.full_url.endswith("/.well-known/fluxer"):
+                return FakeResponse(
+                    200, {"endpoints": {"api_public": "https://api.example.test"}}
+                )
+            return FakeResponse(200, {})
+
+        with mock.patch.object(sender.urllib.request, "urlopen", fake_urlopen):
+            with self.assertRaises(sender.FluxerError) as caught:
+                sender.send_sentence(
+                    token="flx_" + "unit-test-token",
+                    channel_id="123456789",
+                    origin="https://example.test",
+                    sentence="A short test sentence.",
+                    sleep=lambda _: None,
+                )
+
+        self.assertIn("no message ID", str(caught.exception))
 
     def test_over_limit_sentence_is_refused_before_any_request(self):
         with mock.patch.object(sender.urllib.request, "urlopen") as urlopen:

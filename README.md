@@ -1,9 +1,9 @@
 # Fluxer random-sentence selfbot
 
 A zero-dependency Python script that sends one randomly generated sentence
-to a Fluxer channel as your own user account, run on a schedule by GitHub
-Actions. No bot account, no gateway connection, no third-party packages:
-one REST call per run.
+to a Fluxer channel as your own user account and deletes it again as soon
+as Fluxer confirms the send, run on a schedule by GitHub Actions. No bot account, no gateway connection, no third-party packages:
+two REST calls per run (send, then delete).
 
 Fluxer allows harmless automation of your own account. Spam, raids, bulk
 scraping, and evading bans, moderation, or rate limits are not allowed, so
@@ -35,7 +35,9 @@ in GitHub Actions secrets and one repository variable.
 2. Test without sending: **Actions → Send random sentence → Run workflow**,
    with **dry_run** checked.
 3. Send one real test message: run the workflow again with **dry_run**
-   unchecked, and confirm the sentence arrives in the channel.
+   unchecked. The sentence is deleted again immediately after Fluxer
+   accepts it, so success is the workflow log line "Message sent and
+   deleted" rather than a message staying in the channel.
 4. Enable the hourly schedule: in **Settings → Secrets and variables →
    Actions → Variables**, add `FLUXER_SELFBOT_ENABLED` with the value
    `true`. Until this variable exists, scheduled runs do nothing, so
@@ -56,9 +58,13 @@ in GitHub Actions secrets and one repository variable.
    token in the `Authorization` header (no `Bot` prefix),
    `allowed_mentions` set to notify nobody, embeds suppressed, and a
    nonce that is reused across retries so a retry cannot double-post.
-4. Retries only on `429` (honouring `retry_after`) and `5xx`/network
-   errors, at most 3 attempts. Other rejections fail immediately.
-5. Logs only the HTTP status, a safe error code, and the message length —
+4. Deletes the message with
+   `DELETE /v1/channels/{channel_id}/messages/{message_id}` once the send
+   is confirmed, and only reports success after the delete is confirmed
+   too. A message that was sent but could not be deleted is an error.
+5. Retries only on `429` (honouring `retry_after`) and `5xx`/network
+   errors, at most 3 attempts per call. Other rejections fail immediately.
+6. Logs only the HTTP status, a safe error code, and the message length —
    never the token, channel ID, response body, or message ID. This
    matters because the repository and its Actions logs are public.
 
