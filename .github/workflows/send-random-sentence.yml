@@ -1,0 +1,47 @@
+name: Send random sentence
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Generate and validate a sentence without sending it"
+        required: true
+        type: boolean
+        default: false
+  schedule:
+    # Hourly, offset from the top of the hour. Scheduled runs stay inert
+    # until the repository variable FLUXER_SELFBOT_ENABLED is set to "true"
+    # (see README), so adding the secrets alone never starts sending.
+    - cron: "17 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fluxer-random-sentence
+  cancel-in-progress: false
+
+jobs:
+  send:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      vars.FLUXER_SELFBOT_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Send one random sentence
+        env:
+          FLUXER_USER_TOKEN: ${{ secrets.FLUXER_USER_TOKEN }}
+          FLUXER_CHANNEL_ID: ${{ secrets.FLUXER_CHANNEL_ID }}
+          FLUXER_INSTANCE_ORIGIN: ${{ secrets.FLUXER_INSTANCE_ORIGIN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            python3 send_random_sentence.py --dry-run
+          else
+            python3 send_random_sentence.py
+          fi
